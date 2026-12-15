@@ -1,0 +1,17 @@
+name: Check signed APK
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/verify.yml']
+  workflow_dispatch:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check with Google's official tools
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1); echo "build-tools: $BT"
+          curl -fsSL -o app.apk "https://github.com/${{ github.repository }}/releases/download/signed-test/ArquePoint-v2.apk"
+          echo "== zipalign =="; "$BT/zipalign" -c -v -p 4 app.apk | tail -5 || true
+          echo "== apksigner =="; "$BT/apksigner" verify -v --print-certs app.apk || true
+          echo "== aapt2 =="; "$BT/aapt2" dump badging app.apk | head -5 || true
