@@ -1,0 +1,37 @@
+name: Build ArquePoint Android app
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Download app source
+        run: |
+          curl -fsSL -o src.zip "https://github.com/${{ github.repository }}/releases/download/source/ArquePoint-app-source.zip"
+          unzip -q src.zip
+      - name: Build APK
+        working-directory: android
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" > /dev/null
+          gradle assembleRelease --no-daemon --stacktrace
+          ls -la app/build/outputs/apk/release/
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/release/*.apk ArquePoint-unsigned.apk
+          gh release create "build-${{ github.run_number }}" ArquePoint-unsigned.apk --repo "${{ github.repository }}" --title "App build ${{ github.run_number }}" --notes "Unsigned build. Signed copy is produced separately with the ArquePoint key."
