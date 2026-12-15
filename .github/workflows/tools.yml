@@ -1,0 +1,27 @@
+name: Package signing tools
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/tools.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  tools:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Package Google's apksigner and zipalign
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/35.* 2>/dev/null | sort -V | tail -1)
+          [ -z "$BT" ] && BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          echo "build-tools: $BT"
+          mkdir -p bt/lib bt/lib64
+          cp "$BT/lib/apksigner.jar" bt/lib/
+          cp "$BT/zipalign" bt/
+          cp "$BT"/lib64/libc++.so* bt/lib64/ 2>/dev/null || true
+          ls -laR bt
+          (cd bt && zip -qr ../build-tools.zip .)
+          gh release delete tools --yes --cleanup-tag --repo "${{ github.repository }}" || true
+          gh release create tools build-tools.zip --repo "${{ github.repository }}" --title "Signing tools" --notes "apksigner and zipalign from Android build-tools"
