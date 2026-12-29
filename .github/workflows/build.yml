@@ -3,6 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    paths: ['ArquePoint-app-source.zip']
 permissions:
   contents: write
 jobs:
@@ -10,28 +11,67 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '21'
+        with: { distribution: temurin, java-version: '21' }
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-      - name: Download app source
-        run: |
-          curl -fsSL -o src.zip "https://github.com/${{ github.repository }}/releases/download/source/ArquePoint-app-source.zip"
-          unzip -q src.zip
-      - name: Build APK
+        with: { gradle-version: '8.9' }
+      - uses: actions/checkout@v4
+      - name: Unpack the app source
+        run: unzip -q ArquePoint-app-source.zip
+      - name: Build
         working-directory: android
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" || true
           if [ ! -d "$ANDROID_HOME/platforms/android-35" ]; then yes | "$SDKM" --licenses > /dev/null || true; "$SDKM" "platforms;android-35" "build-tools;35.0.0"; fi
-          gradle assembleRelease --no-daemon --stacktrace
-          ls -la app/build/outputs/apk/release/
-      - name: Publish APK
-        env:
-          GH_TOKEN: ${{ github.token }}
+          gradle assembleRelease assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/release/*.apk ../ArquePoint-unsigned.apk
+          cp app/build/outputs/apk/debug/*.apk ../ArquePoint-test.apk
+          cp app/build/outputs/mapping/release/mapping.txt ../mapping.txt || true
+      - uses: actions/upload-artifact@v4
+        with: { name: test-apk, path: ArquePoint-test.apk }
+      - name: Publish
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: gh release create "build-${{ github.run_number }}" ArquePoint-unsigned.apk --repo "${{ github.repository }}" --title "App build ${{ github.run_number }}" --notes "Unsigned build. The signed copy is made separately with the ArquePoint key."
+  phone-test:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: { api: [26, 30, 35] }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: test-apk }
+      - name: Allow hardware acceleration
         run: |
-          cp android/app/build/outputs/apk/release/*.apk ArquePoint-unsigned.apk
-          gh release create "build-${{ github.run_number }}" ArquePoint-unsigned.apk --repo "${{ github.repository }}" --title "App build ${{ github.run_number }}" --notes "Unsigned build. Signed copy is produced separately with the ArquePoint key."
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Write the phone test
+        run: |
+          cat > t.sh <<'T'
+          set -x
+          P=com.arquepoint.app; shot(){ adb exec-out screencap -p > "shot-$API-$1.png"; }
+          adb install -r -g ArquePoint-test.apk
+          adb logcat -c
+          adb shell am start -W -n $P/.MainActivity; sleep 25; shot 1-open
+          adb shell am start -W -n $P/.MainActivity --es link time; sleep 20; shot 2-workspace
+          adb shell svc wifi disable; adb shell svc data disable; sleep 6
+          adb shell am force-stop $P; adb shell am start -W -n $P/.MainActivity; sleep 12; shot 3-offline
+          adb shell svc wifi enable; adb shell svc data enable; sleep 30; shot 4-back-online
+          adb shell input keyevent KEYCODE_HOME; sleep 2
+          adb shell am start -W -n $P/.MainActivity; sleep 5; shot 5-return
+          adb shell pidof $P || { echo "APP NOT RUNNING"; adb logcat -d | tail -200; exit 1; }
+          adb logcat -d > "log-$API.txt"
+          ! grep -A25 "FATAL EXCEPTION" "log-$API.txt" | grep -q "$P"
+          T
+      - uses: reactivecircus/android-emulator-runner@v2
+        env: { API: '${{ matrix.api }}' }
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash t.sh
+      - name: Keep the screenshots
+        if: always()
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: gh release upload "build-${{ github.run_number }}" shot-*.png --clobber --repo "${{ github.repository }}" || true
